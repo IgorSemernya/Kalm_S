@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Калмыцкий Пастух AR</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            z-index: 10;
+        }
+        
+        /* HUD Elements */
+        .hud-top {
+            padding: 20px;
+            display: flex;
+            justify-content: space-between;
+            text-shadow: 1px 1px 2px black;
+            color: white;
+            font-size: 24px;
+            font-weight: bold;
+        }
+        
+        /* Start Screen */
+        #start-screen, #game-over-screen {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.8);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            pointer-events: auto;
+            color: white;
+            z-index: 20;
+            text-align: center;
+        }
+
+        h1 { color: #facc15; margin-bottom: 10px; font-size: 3rem; text-transform: uppercase; letter-spacing: 2px; }
+        p { font-size: 1.2rem; max-width: 80%; margin-bottom: 30px; }
+        
+        button {
+            padding: 15px 40px;
+            font-size: 1.5rem;
+            background: #dc2626;
+            color: white;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            box-shadow: 0 4px 15px rgba(220, 38, 38, 0.5);
+            transition: transform 0.1s;
+        }
+        button:active { transform: scale(0.95); }
+
+        /* Joystick Area */
+        #joystick-zone {
+            width: 100%;
+            height: 200px;
+            pointer-events: auto;
+            position: relative;
+        }
+        
+        #result-title { font-size: 4rem; font-weight: 900; margin-bottom: 20px; }
+        .win { color: #4ade80; }
+        .lose { color: #ef4444; }
+
+    </style>
+</head>
+<body>
+
+    <!-- UI Overlay -->
+    <div id="ui-layer">
+        <div class="hud-top">
+            <div id="score-display">Овцы: 0 / 5</div>
+            <div id="time-display">Время: 60</div>
+        </div>
+        <div id="joystick-zone"></div>
+    </div>
+
+    <!-- Start Screen -->
+    <div id="start-screen">
+        <h1>Калмыцкий Пастух</h1>
+        <p>Собери всех овец в степи!<br>Остерегайся волков и камней.</p>
+        <button id="start-btn">НАЧАТЬ ИГРУ</button>
+        <p style="margin-top:20px; font-size: 0.9rem; opacity: 0.7;">Управление: WASD / Стрелки (ПК) или Джойстик (Touch)</p>
+    </div>
+
+    <!-- Game Over Screen -->
+    <div id="game-over-screen" style="display: none;">
+        <div id="result-title">ПОБЕДА</div>
+        <p id="result-message">Вы собрали отару!</p>
+        <button id="restart-btn">ИГРАТЬ СНОВА</button>
+    </div>
+
+    <!-- Import Three.js -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { ARButton } from 'three/addons/webxr/ARButton.js';
+
+        // --- CONFIGURATION ---
+        const CONFIG = {
+            sheepCount: 5,
+            wolvesCount: 2,
+            obstaclesCount: 4,
+            gameTime: 60,
+            worldSize: 40 // Dimensions of the steppe
+        };
+
+        // --- GLOBALS ---
+        let camera, scene, renderer;
+        let shepherd, sheepGroup, wolvesGroup, obstaclesGroup;
+        let clock, deltaTime;
+        let timeLeft = CONFIG.gameTime;
+        let sheepCollected = 0;
+        let isPlaying = false;
+        let joystick = { x: 0, y: 0, active: false, originX: 0, originY: 0 };
+
+        // HTML Elements
+        const elStartScreen = document.getElementById('start-screen');
+        const elGameOverScreen = document.getElementById('game-over-screen');
+        const elScore = document.getElementById('score-display');
+        const elTime = document.getElementById('time-display');
+        const elResultTitle = document.getElementById('result-title');
+        const elResultMsg = document.getElementById('result-message');
+
+        // --- INITIALIZATION ---
+        init();
+        animate();
+
+        function init() {
+            // Scene Setup
+            scene = new THREE.Scene();
+            
+            // Camera
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 100);
+            camera.position.set(0, 15, 20);
+            camera.lookAt(0, 0, 0);
+
+            // Lighting
+            const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 1.2);
+            scene.add(hemiLight);
+            
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+            dirLight.position.set(5, 10, 7);
+            dirLight.castShadow = true;
+            scene.add(dirLight);
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true; // Enable WebXR
+            renderer.shadowMap.enabled = true;
+            document.body.appendChild(renderer.domElement);
+
+            // Add AR Button (Will show if device supports it)
+            document.body.appendChild(ARButton.createButton(renderer, { requiredFeatures: ['hit-test'] }));
+
+            // Environment (Steppe)
+            createEnvironment();
+
+            // Input Listeners
+            setupInputs();
+
+            // UI Listeners
+            document.getElementById('start-btn').addEventListener('click', startGame);
+            document.getElementById('restart-btn').addEventListener('click', resetGame);
+            
+            clock = new THREE.Clock();
+            
+            // Handle Window Resize
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        // --- ASSET GENERATION (Procedural / Module B Design) ---
+
+        function createEnvironment() {
+            // Ground (Steppe)
+            // In a real AR app, this might be transparent (shadow catcher), 
+            // but for simulation visibility, we make it green.
+            const geometry = new THREE.PlaneGeometry(CONFIG.worldSize * 2, CONFIG.worldSize * 2);
+            const material = new THREE.MeshStandardMaterial({ 
+                color: 0x5c8d34, // Steppe Green
+                roughness: 0.8 
+            });
+            const floor = new THREE.Mesh(geometry, material);
+            floor.rotation.x = -Math.PI / 2;
+            floor.receiveShadow = true;
+            scene.add(floor);
+        }
+
+        function createShepherd() {
+            const group = new THREE.Group();
+
+            // Body
+            const bodyGeo = new THREE.CylinderGeometry(0.5, 0.5, 1.8, 8);
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0xcc0000 }); // Red Vest
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.position.y = 0.9;
+            body.castShadow = true;
+            group.add(body);
+
+            // Head
+            const headGeo = new THREE.SphereGeometry(0.4, 16, 16);
+            const headMat = new THREE.MeshStandardMaterial({ color: 0xffccaa }); // Skin
+            const head = new THREE.Mesh(headGeo, headMat);
+            head.position.y = 2.0;
+            group.add(head);
+
+            // Papakha (Hat)
+            const hatGeo = new THREE.CylinderGeometry(0.45, 0.5, 0.4, 8);
+            const hatMat = new THREE.MeshStandardMaterial({ color: 0x111111 }); // Black wool
+            const hat = new THREE.Mesh(hatGeo, hatMat);
+            hat.position.y = 2.3;
+            group.add(hat);
+
+            // Staff
+            const staffGeo = new THREE.CylinderGeometry(0.05, 0.05, 2.5);
+            const staffMat = new THREE.MeshStandardMaterial({ color: 0x8B4513 });
+            const staff = new THREE.Mesh(staffGeo, staffMat);
+            staff.position.set(0.6, 1.25, 0.2);
+            staff.rotation.x = 0.2;
+            group.add(staff);
+
+            return group;
+        }
+
+        function createSheep() {
+            const group = new THREE.Group();
+            
+            // Wool Body
+            const bodyGeo = new THREE.BoxGeometry(0.8, 0.6, 1.0);
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.position.y = 0.5;
+            body.castShadow = true;
+            group.add(body);
+
+            // Head
+            const headGeo = new THREE.BoxGeometry(0.4, 0.4, 0.5);
+            const headMat = new THREE.MeshStandardMaterial({ color: 0xdddddd });
+            const head = new THREE.Mesh(headGeo, headMat);
+            head.position.set(0, 0.8, 0.6);
+            group.add(head);
+
+            // Random rotation for variety
+            group.rotation.y = Math.random() * Math.PI * 2;
+            return group;
+        }
+
+        function createWolf() {
+            const group = new THREE.Group();
+            
+            // Body
+            const bodyGeo = new THREE.BoxGeometry(0.7, 0.7, 1.4);
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0x4b5563 }); // Grey
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.position.y = 0.6;
+            body.castShadow = true;
+            group.add(body);
+
+            // Head (Snout)
+            const headGeo = new THREE.ConeGeometry(0.3, 0.8, 4);
+            const headMat = new THREE.MeshStandardMaterial({ color: 0x374151 });
+            const head = new THREE.Mesh(headGeo, headMat);
+            head.rotation.x = Math.PI / 2;
+            head.position.set(0, 0.9, 0.9);
+            group.add(head);
+
+            return group;
+        }
+
+        function createObstacle(type) {
+            if (type === 'stone') {
+                const geo = new THREE.DodecahedronGeometry(0.8);
+                const mat = new THREE.MeshStandardMaterial({ color: 0x666666 });
+                const mesh = new THREE.Mesh(geo, mat);
+                mesh.position.y = 0.6;
+                mesh.castShadow = true;
+                return mesh;
+            } else {
+                // Pit (visualized as dark circle on ground)
+                const geo = new THREE.CircleGeometry(1, 16);
+                const mat = new THREE.MeshBasicMaterial({ color: 0x1f1209 });
+                const mesh = new THREE.Mesh(geo, mat);
+                mesh.rotation.x = -Math.PI / 2;
+                mesh.position.y = 0.02; // Slightly above ground
+                return mesh;
+            }
+        }
+
+        // --- GAME LOGIC ---
+
+        function startGame() {
+            elStartScreen.style.display = 'none';
+            isPlaying = true;
+            resetLevel();
+        }
+
+        function resetGame() {
+            elGameOverScreen.style.display = 'none';
+            isPlaying = true;
+            resetLevel();
+        }
+
+        function resetLevel() {
+            // Reset Stats
+            timeLeft = CONFIG.gameTime;
+            sheepCollected = 0;
+            updateUI();
+
+            // Clear old objects
+            if (shepherd) scene.remove(shepherd);
+            if (sheepGroup) scene.remove(sheepGroup);
+            if (wolvesGroup) scene.remove(wolvesGroup);
+            if (obstaclesGroup) scene.remove(obstaclesGroup);
+
+            // Create Shepherd
+            shepherd = createShepherd();
+            scene.add(shepherd);
+
+            // Create Sheep
+            sheepGroup = new THREE.Group();
+            for(let i=0; i<CONFIG.sheepCount; i++) {
+                const s = createSheep();
+                placeRandomly(s);
+                sheepGroup.add(s);
+            }
+            scene.add(sheepGroup);
+
+            // Create Wolves
+            wolvesGroup = new THREE.Group();
+            for(let i=0; i<CONFIG.wolvesCount; i++) {
+                const w = createWolf();
+                placeRandomly(w, 10); // Minimum distance from center
+                w.userData = { speed: 2 + Math.random() * 2, offset: Math.random() * 100 };
+                wolvesGroup.add(w);
+            }
+            scene.add(wolvesGroup);
+
+            // Create Obstacles
+            obstaclesGroup = new THREE.Group();
+            for(let i=0; i<CONFIG.obstaclesCount; i++) {
+                const type = Math.random() > 0.5 ? 'stone' : 'pit';
+                const o = createObstacle(type);
+                placeRandomly(o, 5);
+                o.userData = { type: type };
+                obstaclesGroup.add(o);
+            }
+            scene.add(obstaclesGroup);
+        }
+
+        function placeRandomly(obj, minRadius = 0) {
+            const angle = Math.random() * Math.PI * 2;
+            const radius = minRadius + Math.random() * (CONFIG.worldSize / 2 - minRadius);
+            obj.position.x = Math.cos(angle) * radius;
+            obj.position.z = Math.sin(angle) * radius;
+        }
+
+        function gameOver(win) {
+            isPlaying = false;
+            elGameOverScreen.style.display = 'flex';
+            
+            if (win) {
+                elResultTitle.innerText = "ПОБЕДА";
+                elResultTitle.className = "win";
+                elResultMsg.innerText = "Вы спасли всех овец и вернули их в отару!";
+            } else {
+                elResultTitle.innerText = "ПОРАЖЕНИЕ";
+                elResultTitle.className = "lose";
+                elResultMsg.innerText = "Волк настиг вас или время истекло.";
+            }
+        }
+
+        function update(dt) {
+            if (!isPlaying || !shepherd) return;
+
+            // 1. Timer
+            timeLeft -= dt;
+            if (timeLeft <= 0) {
+                timeLeft = 0;
+                gameOver(false);
+            }
+
+            // 2. Shepherd Movement (Keyboard + Joystick)
+            const speed = 8 * dt;
+            let dx = 0;
+            let dz = 0;
+
+            // Keyboard
+            if (keys.ArrowUp || keys.w) dz = -1;
+            if (keys.ArrowDown || keys.s) dz = 1;
+            if (keys.ArrowLeft || keys.a) dx = -1;
+            if (keys.ArrowRight || keys.d) dx = 1;
+
+            // Joystick (overrides keyboard if active)
+            if (joystick.active) {
+                dx = joystick.x;
+                dz = joystick.y;
+            }
+
+            if (dx !== 0 || dz !== 0) {
+                shepherd.position.x += dx * speed;
+                shepherd.position.z += dz * speed;
+                shepherd.rotation.y = Math.atan2(-dz, dx) + Math.PI / 2; // Rotate to face direction
+                
+                // Camera Follow
+                camera.position.x += (shepherd.position.x - camera.position.x) * 0.1;
+                camera.position.z += (shepherd.position.z + 15 - camera.position.z) * 0.1;
+                camera.lookAt(shepherd.position);
+            }
+
+            // Boundary Check
+            const limit = CONFIG.worldSize / 2;
+            shepherd.position.x = THREE.MathUtils.clamp(shepherd.position.x, -limit, limit);
+            shepherd.position.z = THREE.MathUtils.clamp(shepherd.position.z, -limit, limit);
+
+
+            // 3. Entity Interactions
+            const playerPos = shepherd.position;
+
+            // Sheep (Collect)
+            for (let i = sheepGroup.children.length - 1; i >= 0; i--) {
+                const sheep = sheepGroup.children[i];
+                const dist = playerPos.distanceTo(sheep.position);
+                if (dist < 1.5) {
+                    sheepGroup.remove(sheep);
+                    sheepCollected++;
+                    // Play particle effect here ideally
+                    if (sheepCollected >= CONFIG.sheepCount) {
+                        gameOver(true);
+                    }
+                }
+            }
+
+            // Wolves (AI + Collision)
+            wolvesGroup.children.forEach(wolf => {
+                // Simple AI: Move towards player slowly
+                const wolfPos = wolf.position;
+                const dist = playerPos.distanceTo(wolfPos);
+                
+                if (dist < 10) {
+                    // Chase
+                    const dir = new THREE.Vector3().subVectors(playerPos, wolfPos).normalize();
+                    wolf.position.add(dir.multiplyScalar(wolf.userData.speed * dt));
+                    wolf.lookAt(playerPos);
+                } else {
+                    // Patrol (Simple circle)
+                    wolf.position.x += Math.cos(clock.elapsedTime + wolf.userData.offset) * dt;
+                    wolf.position.z += Math.sin(clock.elapsedTime + wolf.userData.offset) * dt;
+                }
+
+                if (dist < 1.2) {
+                    gameOver(false);
+                }
+            });
+
+            // Obstacles (Collision)
+            obstaclesGroup.children.forEach(obs => {
+                const dist = playerPos.distanceTo(obs.position);
+                if (dist < 1.2) {
+                    gameOver(false);
+                }
+            });
+
+            updateUI();
+        }
+
+        function updateUI() {
+            elScore.innerText = `Овцы: ${sheepCollected} / ${CONFIG.sheepCount}`;
+            elTime.innerText = `Время: ${Math.ceil(timeLeft)}`;
+            if (timeLeft <= 10) elTime.style.color = '#ef4444';
+            else elTime.style.color = 'white';
+        }
+
+        function animate() {
+            renderer.setAnimationLoop(render);
+        }
+
+        function render() {
+            const dt = clock.getDelta();
+            update(dt);
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- INPUT HANDLING ---
+        const keys = { w:false, a:false, s:false, d:false, ArrowUp:false, ArrowLeft:false, ArrowDown:false, ArrowRight:false };
+
+        function setupInputs() {
+            document.addEventListener('keydown', (e) => { if(keys.hasOwnProperty(e.key)) keys[e.key] = true; });
+            document.addEventListener('keyup', (e) => { if(keys.hasOwnProperty(e.key)) keys[e.key] = false; });
+
+            // Touch Joystick
+            const zone = document.getElementById('joystick-zone');
+            
+            zone.addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                const touch = e.touches[0];
+                joystick.active = true;
+                joystick.originX = touch.clientX;
+                joystick.originY = touch.clientY;
+            }, {passive: false});
+
+            zone.addEventListener('touchmove', (e) => {
+                e.preventDefault();
+                if (!joystick.active) return;
+                const touch = e.touches[0];
+                const deltaX = touch.clientX - joystick.originX;
+                const deltaY = touch.clientY - joystick.originY;
+                
+                // Normalize to -1 to 1
+                joystick.x = Math.max(-1, Math.min(1, deltaX / 50));
+                joystick.y = Math.max(-1, Math.min(1, deltaY / 50));
+            }, {passive: false});
+
+            zone.addEventListener('touchend', (e) => {
+                e.preventDefault();
+                joystick.active = false;
+                joystick.x = 0;
+                joystick.y = 0;
+            });
+        }
+
+    </script>
+</body>
+</html>
